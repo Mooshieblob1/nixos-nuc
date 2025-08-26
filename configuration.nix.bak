@@ -1,0 +1,128 @@
+# /etc/nixos/configuration.nix
+# A minimal, headless server configuration for a NUC.
+
+{ config, pkgs, ... }:
+
+# Bring in nixpkgs-unstable for newer packages if needed.
+let
+  unstable = import (builtins.fetchTarball "https://github.com/NixOS/nixpkgs/archive/nixos-unstable.tar.gz") {
+    config = { allowUnfree = true; };
+  };
+in
+{
+  imports =
+    [ # Include the results of the hardware scan.
+      ./hardware-configuration.nix
+      # Import the Home-Manager module for user-level package management.
+      <home-manager/nixos>
+    ];
+
+  # --------------------------------------------------------------------
+  # --- 1. System, Bootloader & Nix Settings ---
+  # --------------------------------------------------------------------
+  boot.loader.systemd-boot.enable = true;
+  boot.loader.efi.canTouchEfiVariables = true;
+  boot.kernelPackages = pkgs.linuxPackages_latest;
+
+  # Allow unfree packages if needed for certain software.
+  nixpkgs.config.allowUnfree = true;
+
+  # Enable flakes and the new nix command syntax.
+  nix = {
+    settings.experimental-features = [ "nix-command" "flakes" ];
+    # Automatic garbage collection to free up disk space.
+    gc = {
+      automatic = true;
+      dates = "weekly";
+      options = "--delete-older-than 30d";
+    };
+  };
+
+  # --------------------------------------------------------------------
+  # --- 2. Networking & Time ---
+  # --------------------------------------------------------------------
+  networking.hostName = "nixos-nuc"; # Feel free to change this.
+  networking.networkmanager.enable = true; # Good for managing wired/wireless connections.
+
+  # Enable the firewall and open the SSH port.
+  networking.firewall.enable = true;
+  networking.firewall.allowedTCPPorts = [ 22 ]; # 22 for SSH, add others as needed.
+
+  # Set your time zone.
+  time.timeZone = "Australia/Perth";
+
+  # Set system locale.
+  i18n.defaultLocale = "en_AU.UTF-8";
+
+  # --------------------------------------------------------------------
+  # --- 3. Users & Environment ---
+  # --------------------------------------------------------------------
+  users.users.blob = {
+    isNormalUser = true;
+    description = "blob";
+    # Add user to 'wheel' for sudo and 'podman' for container management.
+    extraGroups = [ "networkmanager" "wheel" "podman" ];
+    shell = pkgs.fish;  
+  };
+
+  programs.fish.enable = true;
+
+  # Essential command-line packages. Most packages should be in home-manager.
+  environment.systemPackages = with pkgs; [
+    git
+    kitty
+    curl
+    wget
+    htop # System monitor
+  ];
+
+  programs.vscode.server.enable = true;
+
+  # Set up Home-Manager for the 'blob' user.
+  home-manager.extraSpecialArgs = { unstable = unstable; };
+  home-manager.users.blob = import ./home.nix;
+
+  # --------------------------------------------------------------------
+  # --- 4. Services & Virtualization ---
+  # --------------------------------------------------------------------
+  # Enable the SSH server for remote access.
+  services.openssh.enable = true;
+
+  # Enable Podman for container management.
+  virtualisation.podman = {
+    enable = true;
+    dockerCompat = true; # Allow use of 'docker' command as an alias.
+    defaultNetwork.settings.dns_enabled = true;
+  };
+
+  # Example service: Cloudflare Tunnel from your original config.
+  systemd.services.cloudflared-podman = {
+    description = "Cloudflare Tunnel in a Podman container";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Restart = "always";
+      RestartSec = "5s";
+      ExecStart = ''
+        ${pkgs.podman}/bin/podman run --rm --name cloudflared-tunnel --network=host \
+          cloudflare/cloudflared:latest \
+          tunnel --no-autoupdate run --token YOUR_CLOUDFLARE_TOKEN_HERE
+      '';
+    };
+  };
+
+  # --------------------------------------------------------------------
+  # --- 5. Filesystems (Example) ---
+  # --------------------------------------------------------------------
+  # Uncomment to mount an external drive. Find the UUID with 'lsblk -f'.
+  # fileSystems."/mnt/data" = {
+  #   device = "/dev/disk/by-uuid/YOUR-DRIVE-UUID-HERE";
+  #   fsType = "ext4";
+  # };
+
+  # --------------------------------------------------------------------
+  # --- 6. System State ---
+  # --------------------------------------------------------------------
+  # This value is crucial and should not be changed arbitrarily.
+  system.stateVersion = "25.05"; # Or your current version
+}
